@@ -1745,7 +1745,17 @@ class StockAnalysisPipeline:
                 'signal_score': trend_result.signal_score,
                 'signal_reasons': trend_result.signal_reasons,
                 'risk_factors': trend_result.risk_factors,
+                'ma20': trend_result.ma20,
+                'support_levels': trend_result.support_levels,
+                'resistance_levels': trend_result.resistance_levels,
             }
+            if trend_result.macd_signal not in ("", "数据不足"):
+                enhanced['trend_analysis'].update(
+                    macd_dif=trend_result.macd_dif,
+                    macd_dea=trend_result.macd_dea,
+                    macd_bar=trend_result.macd_bar,
+                    macd_status=trend_result.macd_status.value,
+                )
             if getattr(trend_result, 'volume_ratio_basis', 'daily_5d') != 'daily_5d':
                 enhanced['trend_analysis']['volume_ratio_basis'] = trend_result.volume_ratio_basis
                 if trend_result.volume_ratio_basis in ('intraday_rvol_5d', 'intraday_unavailable'):

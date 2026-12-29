@@ -101,6 +101,7 @@ from src.llm.provider_cache import (
 from src.llm.response_content import strip_leading_think_wrapper
 from src.storage import persist_llm_usage
 from src.data.stock_mapping import STOCK_NAME_MAP, lookup_static_stock_name
+from src.prompt_english import to_english, translate_trend_for_prompt
 from src.report_language import (
     get_signal_level,
     get_no_data_text,
@@ -916,7 +917,8 @@ def _format_quant_factors_prompt_section(
     has_qf = isinstance(qf, dict) and bool(qf.get("sufficient_data"))
     trend_dict = trend if isinstance(trend, dict) else {}
     has_trend_extras = any(
-        trend_dict.get(k) is not None for k in ("ma60", "volume_ratio_5d", "rsi_6", "rsi_12", "rsi_24")
+        trend_dict.get(k) is not None
+        for k in ("ma60", "volume_ratio_5d", "rsi_6", "rsi_12", "rsi_24", "macd_dif")
     ) or trend_dict.get("volume_ratio_basis") in ("intraday_rvol_5d", "intraday_unavailable")
     if not has_qf and not has_trend_extras:
         return ""
@@ -1004,6 +1006,27 @@ def _format_quant_factors_prompt_section(
             lines.append(
                 f"- 趋势补充指标: MA60={ma60_str} | {vr_segment} | "
                 f"RSI(6/12/24)={rsi6_str} / {rsi12_str} / {rsi24_str} (rsi_status={rsi_status})"
+            )
+
+    if trend_dict.get("macd_dif") is not None:
+        levels = {
+            key: ", ".join(f"{v:.2f}" for v in trend_dict.get(key) or []) or "N/A"
+            for key in ("support_levels", "resistance_levels")
+        }
+        values = (
+            f"DIF={_opt_from(trend_dict, 'macd_dif', fmt='.3f')} "
+            f"DEA={_opt_from(trend_dict, 'macd_dea', fmt='.3f')} "
+            f"bar={_opt_from(trend_dict, 'macd_bar', fmt='.3f')} ({trend_dict.get('macd_status', 'N/A')})"
+        )
+        if english:
+            lines.append(
+                f"- MACD(12,26,9): {values} | MA20={_opt_from(trend_dict, 'ma20')} | "
+                f"support={levels['support_levels']} | resistance={levels['resistance_levels']}"
+            )
+        else:
+            lines.append(
+                f"- MACD(12,26,9): {values} | MA20={_opt_from(trend_dict, 'ma20')} | "
+                f"支撑位={levels['support_levels']} | 压力位={levels['resistance_levels']}"
             )
 
     lines.append("")
@@ -2720,6 +2743,13 @@ class GeminiAnalyzer:
 4. **检查清单可视化**：用 ✅⚠️❌ 明确显示每项检查结果
 5. **风险优先级**：舆情中的风险点要醒目标出
 
+## 证据与风险纪律
+
+- 结论须引用所给数据中的具体数值，不得编造数据中没有的数字。
+- 写出最有力的反方理由，以及什么情况说明本次判断错误。
+- 按自己给出的点位计算盈亏比 (目标价-买入价)/(买入价-止损价)，写入 `risk_control`；低于 1.5 不得建议买入。
+- 指标相互矛盾时须明确说明，并下调 `confidence_level`。
+
 ## 可操作性与稳定性约束
 
 - 不得仅因为单日涨跌或评分跨线就在“买入/卖出”之间剧烈切换。
@@ -2906,6 +2936,13 @@ class GeminiAnalyzer:
 4. **检查清单可视化**：用 ✅⚠️❌ 明确显示每项检查结果
 5. **风险优先级**：舆情中的风险点要醒目标出
 
+## 证据与风险纪律
+
+- 结论须引用所给数据中的具体数值，不得编造数据中没有的数字。
+- 写出最有力的反方理由，以及什么情况说明本次判断错误。
+- 按自己给出的点位计算盈亏比 (目标价-买入价)/(买入价-止损价)，写入 `risk_control`；低于 1.5 不得建议买入。
+- 指标相互矛盾时须明确说明，并下调 `confidence_level`。
+
 ## 可操作性与稳定性约束
 
 - 不得仅因为单日涨跌或评分跨线就在“买入/卖出”之间剧烈切换。
@@ -3041,6 +3078,13 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 3. **Precise sniper levels**: always give concrete prices, never vague wording
 4. **Visual checklist**: use ✅⚠️❌ to show the result of each check
 5. **Risk priority**: highlight risk points from the news clearly
+
+## Evidence and Risk Discipline
+
+- Support the conclusion with specific figures from the supplied data; never invent a figure that is not there.
+- State the strongest argument for the opposite view and what would prove this call wrong.
+- Compute reward-to-risk as (target - entry) / (entry - stop) from your own levels and state it in `risk_control`. Below 1.5, do not recommend Buy.
+- When indicators disagree, say so and lower `confidence_level`.
 
 ## Actionability and Stability Constraints
 
@@ -5344,7 +5388,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 | MA5 | {today.get('ma5', 'N/A')} | Short-term trend line |
 | MA10 | {today.get('ma10', 'N/A')} | Short-to-medium-term trend line |
 | MA20 | {today.get('ma20', 'N/A')} | Medium-term trend line |
-| MA Pattern | {context.get('ma_status', unknown_text)} | Bullish/Bearish/Tangled |
+| MA Pattern | {to_english(context.get('ma_status', unknown_text))} | Bullish/Bearish/Tangled |
 """
         else:
             prompt += f"""
@@ -5385,7 +5429,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 {rt_date_row}| Quote Currency | {rt.get('currency', 'N/A')} | Provider metadata |
 | Instrument Type | {rt.get('quote_type', 'N/A')} | Provider metadata; do not infer from symbol |
 | Current Price | {rt.get('price', 'N/A')}{price_unit} | |
-| **Volume Ratio** | **{rt.get('volume_ratio', 'N/A')}** | {rt.get('volume_ratio_desc', '')} |
+| **Volume Ratio** | **{rt.get('volume_ratio', 'N/A')}** | {to_english(rt.get('volume_ratio_desc', ''))} |
 | **Turnover Rate** | **{rt.get('turnover_rate', 'N/A')}%** | |
 | PE (TTM/dynamic) | {rt.get('pe_ratio', 'N/A')} | |
 | PB | {rt.get('pb_ratio', 'N/A')} | |
@@ -5780,6 +5824,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
             )
             consistency_notes = trend.get('prompt_consistency_notes', [])
             if english:
+                trend = translate_trend_for_prompt(trend)
                 signal_reasons = trend.get('signal_reasons')
                 risk_factors = trend.get('risk_factors')
                 signal_reasons_text = (
@@ -5804,11 +5849,7 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
                     alignment_note = "Judge structure strength with the active skills"
                     bias_label = "Price Position"
                     reasons_label = "Supporting factors"
-                localized_volume_status = (
-                    localize_volume_status(trend.get('volume_status'), 'en')
-                    if trend.get('volume_status')
-                    else unknown_text
-                )
+                localized_volume_status = trend.get('volume_status') or unknown_text
                 prompt += f"""
 ### {trend_title}
 | Indicator | Value | Assessment |
